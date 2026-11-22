@@ -7,7 +7,7 @@
     "build": "node node_modules/next/dist/bin/next build",
     "start": "node node_modules/next/dist/bin/next start --hostname 127.0.0.1",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
-    "test": "node --require ./scripts/tsx-userinfo.cjs --import tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test": "node --require ./scripts/tsx-userinfo.cjs --conditions=react-server --import tsx --test --test-concurrency=1 tests/*.test.ts",
     "index:books": "python scripts/index_books.py",
     "postinstall": "node scripts/copy-pdf-worker.mjs",
     "eval:live": "node --require ./scripts/tsx-userinfo.cjs --conditions=react-server --import tsx scripts/evaluate-live.ts",

@@ -96,17 +96,19 @@ export default function Home(){
   setMessages(prev=>retry?prev.map(m=>m.id===id?reply:m):[...prev,{id:crypto.randomUUID(),role:'user',content:request.message,confidential:request.confidential},reply]);
 
   let successful=false;
+  let completedModel:string|undefined;
   function update(fn:(m:Reply)=>Reply){if(version!==requestVersion.current)return;setMessages(prev=>prev.map(m=>m.id===id?fn(m):m));}
   try{
-   const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...request,history}),signal:abort.signal});
+   const initialGeminiOnly=new URLSearchParams(window.location.search).get('initialGeminiOnly')==='1'?true:undefined;
+   const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...request,history,initialGeminiOnly}),signal:abort.signal});
    if(!res.ok){const data=await res.json();throw Error(data.error||'Não foi possível enviar.');}
    if(!res.body)throw Error('Resposta vazia.');
    const reader=res.body.getReader(),decoder=new TextDecoder();let pending='';
-   const handle=(e:ChatEvent)=>{if(e.type==='phase')update(m=>({...m,phase:e.phase}));if(e.type==='delta')update(m=>({...m,content:m.content+e.text}));if(e.type==='provider'){update(m=>({...m,provider:e.provider}));setNotice(e.reason);}if(e.type==='reset')update(m=>({...m,content:'',sources:[]}));if(e.type==='sources')update(m=>({...m,sources:e.sources}));if(e.type==='error')throw Error(e.message);if(e.type==='done')successful=true;};
+   const handle=(e:ChatEvent)=>{if(e.type==='phase')update(m=>({...m,phase:e.phase}));if(e.type==='delta')update(m=>({...m,content:m.content+e.text}));if(e.type==='reset')update(m=>({...m,content:'',sources:[]}));if(e.type==='sources')update(m=>({...m,sources:e.sources}));if(e.type==='error')throw Error(e.message);if(e.type==='done'){successful=true;completedModel=e.model;}};
    while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});let index;while((index=pending.indexOf('\n'))!==-1){const line=pending.slice(0,index);pending=pending.slice(index+1);if(line.trim())handle(JSON.parse(line));}}
    if(pending.trim())handle(JSON.parse(pending));
    if(!successful)throw Error('A conexão terminou antes de concluir. Tente novamente.');
-   update(m=>({...m,completed:true,request:undefined}));
+   update(m=>({...m,completed:true,provider:completedModel,request:undefined}));
   }catch(e){const stopped=abort.signal.aborted;update(m=>({...m,error:true,completed:false,sources:[],content:stopped?'Resposta interrompida.':(e as Error).message}));}
   finally{if(version===requestVersion.current){setBusy(false);ctrl.current=null;}fetch('/api/provider-status').then(r=>r.json()).then(setStatus).catch(()=>{});}
  }
@@ -140,7 +142,7 @@ export default function Home(){
     {tab==='chat'&&<div className={'chat-view '+(messages.length?'has-messages':'')}>
      {!messages.length?<div className="welcome minimal-welcome"><Compass size={32} strokeWidth={1.3}/><h1>{project?'Nova conversa':'Bússola de Produto'}</h1>{project&&<p className="intro">{project.objective||'Defina o objetivo em Contexto do projeto.'}</p>}</div>:<div className="conversation" role="log" aria-label="Conversa com o copiloto">{messages.map(m=><article key={m.id} className={'message '+m.role+(m.error?' has-error':'')}>
        <div className="message-avatar">{m.role==='assistant'?<Compass size={18}/>:<span>EU</span>}</div>
-       <div className="message-body"><div className="message-label">{m.role==='assistant'?'Bússola':'Você'}{m.provider&&<span>{m.provider}</span>}</div>
+       <div className="message-body"><div className="message-label">{m.role==='assistant'?'Bússola':'Você'}{m.completed&&!m.error&&m.provider&&<span>{m.provider}</span>}</div>
        {m.content&&(m.completed||m.error||m.role==='user')?<div className="prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown></div>:<div className="thinking" role="status"><LoaderCircle size={15} className="spin"/>{m.phase==='validating'?'Validando a resposta nas fontes…':'Consultando contexto e gerando resposta…'}</div>}
        {!!m.sources?.length&&<details className="sources"><summary><Library size={14}/>Fontes utilizadas <span>{m.sources.length}</span></summary><div className="source-list">{m.sources.map(s=><button key={s.id} onClick={e=>{detailOpener.current=e.currentTarget;setSourceModal(s);}}><span>{s.id}</span><div>{s.title}<small>{s.kind==='book'?'Página PDF '+s.page:s.kind==='editorial'?'Síntese editorial':'Referência de conceito'}</small></div><ExternalLink size={13}/></button>)}</div></details>}
        {m.role==='assistant'&&m.completed&&<button className="copy-button" onClick={()=>copy(m)}>{copied===m.id?<Check size={13}/>:<Copy size={13}/>} {copied===m.id?'Copiado':'Copiar resposta'}</button>}

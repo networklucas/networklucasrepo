@@ -19,7 +19,7 @@ export function geminiModels(environment:{GEMINI_MODELS?:string;GEMINI_MODEL?:st
 
 type RotationOptions<T>={
  models:string[]; signal:AbortSignal; deadlineMs:number; run:(model:string,remainingMs:number,reportDelta:()=>void)=>Promise<T>; onModel?:(model:string)=>void; onReset?:()=>void;
- now?:()=>number; wait?:(milliseconds:number,signal:AbortSignal)=>Promise<void>; log?:(record:Record<string,unknown>)=>void;
+ now?:()=>number; wait?:(milliseconds:number,signal:AbortSignal)=>Promise<void>; log?:(record:Record<string,unknown>)=>void; retryMinuteLimit?:boolean;
 };
 
 function sleep(milliseconds:number,signal:AbortSignal){return import('node:timers/promises').then(({setTimeout})=>setTimeout(milliseconds,undefined,{signal}));}
@@ -45,7 +45,7 @@ export async function rotateGemini<T>(options:RotationOptions<T>):Promise<{value
    if(!retryable)throw error;
    lastError=error;if(emitted)options.onReset?.();
    const remainingAfterFailure=options.deadlineMs-(now()-started);
-   if(failure.quota==='minute'&&!waitedForMinuteLimit&&failure.retryAfterMs!==undefined&&failure.retryAfterMs<remainingAfterFailure){
+   if(options.retryMinuteLimit!==false&&failure.quota==='minute'&&!waitedForMinuteLimit&&failure.retryAfterMs!==undefined&&failure.retryAfterMs<remainingAfterFailure){
     waitedForMinuteLimit=true;options.log?.({event:'gemini_model_wait',model,reason:'minute_limit',milliseconds:failure.retryAfterMs});
     await (options.wait??sleep)(failure.retryAfterMs,options.signal);options.signal.throwIfAborted();index--;continue;
    }

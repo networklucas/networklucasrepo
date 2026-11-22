@@ -29,23 +29,22 @@ export async function POST(req:NextRequest){
  if(req.signal.aborted)abort.abort();else req.signal.addEventListener('abort',disconnect,{once:true});
  const startedAt=Date.now();
  const stream=new ReadableStream<Uint8Array>({async start(controller){
-  let output='',closed=false;const progress:{phase:'generating'|'validating'}={phase:'generating'};
-  const emit=(e:ChatEvent)=>{if(closed||abort.signal.aborted)return;if(e.type==='delta')output+=e.text;if(e.type==='reset')output='';try{controller.enqueue(encoder.encode(JSON.stringify(e)+'\n'));}catch{closed=true;abort.abort();}};
+  let closed=false;const progress:{phase:'generating'|'validating'}={phase:'generating'};
+  const emit=(e:ChatEvent)=>{if(closed||abort.signal.aborted)return;try{controller.enqueue(encoder.encode(JSON.stringify(e)+'\n'));}catch{closed=true;abort.abort();}};
   const heartbeat=setInterval(()=>emit({type:'heartbeat'}),10000);
   try{
 
    // One deadline includes generation, validation and the optional single revision.
    const result=await withinDeadline(async()=>{
-    const generate=modelGenerator({confidential:data.confidential,deep:data.mode==='deep',signal:abort.signal,emit});
+    const generate=modelGenerator({confidential:data.confidential,deep:data.mode==='deep',signal:abort.signal,initialGeminiOnly:data.initialGeminiOnly});
     return groundedAnswer({instructions,messages,sourceText:context.text,sources:context.sources,generate,maxOutput,allowContextOnly:!!data.context,onPhase:phase=>{progress.phase=phase;emit({type:'phase',phase});}});
    },90000,req.signal,()=>abort.abort());
    console.info(JSON.stringify({event:'chat_grounding',validated:result.validated,revisions:result.revisions,audit:result.audit,sourceCount:result.sources.length,durationMs:Date.now()-startedAt}));
-   emit({type:'delta',text:result.text});emit({type:'sources',sources:result.sources});emit({type:'done'});
+   emit({type:'delta',text:result.text});emit({type:'sources',sources:result.sources});emit({type:'done',model:result.model});
   }catch(error){
    const code=error instanceof ProviderError?error.code:error instanceof Error?error.message:'UNKNOWN';
    console.warn(JSON.stringify({event:'chat_failure',phase:progress.phase,...providerFailure(error),durationMs:Date.now()-startedAt}));
    const message=(code==='REQUEST_TIMEOUT'||abort.signal.aborted)?'O provedor excedeu o prazo de resposta. Tente Ajuda rápida ou aguarde alguns minutos.':code==='CONFIDENTIAL_BLOCKED'?'Sessão confidencial: o envio ao Gemini está bloqueado. Ative o Sol com orçamento disponível ou remova o conteúdo confidencial.':code==='GEMINI_INVALID_KEY_FORMAT'?'GEMINI_API_KEY deve conter somente a chave da API, sem código, aspas ou quebras de linha.':code==='GEMINI_NOT_CONFIGURED'?'A IA ainda não está conectada. Configure GEMINI_API_KEY na Vercel. O guia e a biblioteca já estão disponíveis.':providerFailureMessage(error);
-   if(output&&!closed){try{controller.enqueue(encoder.encode(JSON.stringify({type:'reset',reason:'A resposta incompleta foi descartada.'})+'\n'));}catch{}}
    if(!closed){try{controller.enqueue(encoder.encode(JSON.stringify({type:'error',message:progress.phase==='validating'?'Não foi possível concluir a validação nas fontes. A resposta não foi publicada. '+message:message})+'\n'));}catch{}}
   }finally{clearInterval(heartbeat);req.signal.removeEventListener('abort',disconnect);if(!closed){closed=true;try{controller.close();}catch{}}}
  },cancel(){abort.abort();}});

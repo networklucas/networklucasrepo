@@ -27,10 +27,15 @@ export async function runOpenAI(o:RunOptions):Promise<Result>{
  o.signal.throwIfAborted();if(!completed)throw new ProviderError('STREAM_INCOMPLETE');
  return {cost};
 }
-export async function runGemini(o:RunOptions):Promise<Result>{
+export async function runGemini(o:RunOptions&{initialOnly?:boolean}):Promise<{model:string}>{
  const models=geminiModels();
- const result=await rotateGemini({models,signal:o.signal,deadlineMs:o.deep?60000:30000,onModel:o.onModel,onReset:o.onReset,log:record=>console.info(JSON.stringify(record)),run:(model,remainingMs,reportDelta)=>runGeminiAttempt({...o,model,timeoutMs:remainingMs,onText:text=>{reportDelta();o.onText(text);}})});
- return result.value;
+ const result=await rotateGemini({
+  models:o.initialOnly?models.slice(0,1):models,signal:o.signal,deadlineMs:o.deep?60000:30000,
+  retryMinuteLimit:!o.initialOnly,onModel:o.onModel,onReset:o.onReset,
+  log:record=>console.info(JSON.stringify(record)),
+  run:(model,remainingMs,reportDelta)=>runGeminiAttempt({...o,model,timeoutMs:remainingMs,onText:text=>{reportDelta();o.onText(text);}})
+ });
+ return {model:result.model};
 }
 async function runGeminiAttempt(o:RunOptions&{model:string;timeoutMs:number}):Promise<Result>{
  const controller=new AbortController();const signal=AbortSignal.any([o.signal,controller.signal]);

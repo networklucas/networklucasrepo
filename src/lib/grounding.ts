@@ -7,7 +7,7 @@ const issueType=z.enum(['unsupported_claim','missing_citation','wrong_attributio
 const verdictSchema=z.object({supported:z.boolean(),issues:z.array(z.string().max(600)).max(12),issueTypes:z.array(issueType).max(12).default([]),abstains:z.boolean().default(false),contextOnly:z.boolean().default(false)}).strict();
 type ReviewAudit={attempt:number;supported:boolean;issueCount:number;issueTypes:string[]};
 
-export function citationIds(text:string){return [...new Set([...text.matchAll(/\[S(\d+)\]/g)].map(m=>'S'+m[1]))];}
+export function citationIds(text:string){return [...new Set([...text.matchAll(/\[(S\d+(?:[ \t]*,[ \t]*S\d+)*)\]/g)].flatMap(match=>match[1].split(',').map(id=>id.trim())))];}
 export function citationIssues(text:string,sources:Source[]):string[]{
  const ids=citationIds(text),allowed=new Set(sources.map(s=>s.id));
  if(!text.trim())return ['Resposta vazia.'];
@@ -27,7 +27,7 @@ Perguntas de esclarecimento e declarações de falta de evidência não precisam
 contextOnly=true somente se a resposta inteira relata fielmente informações fornecidas no contexto do usuário, atribuindo-as ao usuário, sem acrescentar conceitos ou recomendações; nesse caso não exija citações bibliográficas. Propostas de assistente continuam propostas não confirmadas.
 supported=true somente se todas essas condições forem atendidas; caso contrário, descreva até 12 problemas concretos em issues, sem reescrever a resposta.`;
 
-type Generate=(instructions:string,messages:{role:'user'|'assistant';content:string}[],maxOutput:number)=>Promise<string>;
+type Generate=(instructions:string,messages:{role:'user'|'assistant';content:string}[],maxOutput:number)=>Promise<string|{text:string;model?:string}>;
 export function removePromotionalSignature(text:string){return text.replace(/^\s*(?:\*\*)?Product Guru[’']s\s*[·|—-]\s*PM Especialista(?:\*\*)?\s*$/gmi,'').trim();}
 export async function groundedAnswer(options:{instructions:string;messages:{role:'user'|'assistant';content:string}[];sourceText:string;sources:Source[];generate:Generate;maxOutput:number;onPhase:(phase:'generating'|'validating')=>void;allowContextOnly?:boolean}){
  const {sources,generate,onPhase}=options;
@@ -37,15 +37,18 @@ export async function groundedAnswer(options:{instructions:string;messages:{role
  for(let attempt=0;attempt<2;attempt++){
   onPhase('generating');
   const messages=attempt?[...options.messages,{role:'assistant' as const,content:draft},{role:'user' as const,content:'Reescreva a resposta corrigindo estes problemas de sustentação. Remova as afirmações sem suporte em vez de apenas acrescentar citações. Prefira uma resposta mais curta, totalmente sustentada. Cada parágrafo conceitual ou recomendação deve indicar sua fonte; se uma pergunta não puder ser sustentada, explicite a lacuna nessa seção. Use apenas as fontes deste turno. Problemas: '+JSON.stringify(issues)}]:options.messages;
-  const text=removePromotionalSignature(await generate(options.instructions,messages,options.maxOutput));
+  const generated=await generate(options.instructions,messages,options.maxOutput);
+  const text=removePromotionalSignature(typeof generated==='string'?generated:generated.text);
+  const model=typeof generated==='string'?undefined:generated.model;
   onPhase('validating');
   draft=text;issues=citationIssues(text,sources);
   // No-citation answers still need semantic review: they may correctly abstain.
-  const verdict=parseVerdict(await generate(groundingInstructions,[{role:'user',content:JSON.stringify({conversation:options.messages,answer:text,sources:options.sourceText})}],2048));
+  const review=await generate(groundingInstructions,[{role:'user',content:JSON.stringify({conversation:options.messages,answer:text,sources:options.sourceText})}],2048);
+  const verdict=parseVerdict(typeof review==='string'?review:review.text);
   if(!verdict){audit.push({attempt,supported:false,issueCount:1,issueTypes:['format']});return {text:VALIDATION_LIMIT,sources:[],validated:false,revisions:attempt,audit};}
   audit.push({attempt,supported:verdict.supported,issueCount:verdict.issues.length,issueTypes:verdict.issueTypes});
   const ids=citationIds(text),invalidIds=ids.some(id=>!sources.some(s=>s.id===id));
-  if(text.trim()&&verdict.supported&&!verdict.issues.length&&!verdict.issueTypes.length&&!invalidIds&&(ids.length||verdict.abstains||options.allowContextOnly&&verdict.contextOnly)){const used=new Set(ids);return {text,sources:sources.filter(s=>used.has(s.id)),validated:true,revisions:attempt,audit};}
+  if(text.trim()&&verdict.supported&&!verdict.issues.length&&!verdict.issueTypes.length&&!invalidIds&&(ids.length||verdict.abstains||options.allowContextOnly&&verdict.contextOnly)){const used=new Set(ids);return {text,model,sources:sources.filter(s=>used.has(s.id)),validated:true,revisions:attempt,audit};}
   issues.push(...verdict.issues);
  }
  return {text:VALIDATION_LIMIT,sources:[],validated:false,revisions:1,audit};
